@@ -277,21 +277,21 @@
             <h2>3. ステータス & 技能</h2>
             <div class="grid-flex">
                 <div><label id="lbl-s0">STR</label><input type="number" id="in-str" oninput="setBar('str', this.value)"></div>
-                <div><label id="lbl-s1">CON</label><input type="number" id="in-con" oninput="setBar('con', this.value)"></div>
-                <div><label id="lbl-s2">POW</label><input type="number" id="in-pow" oninput="setBar('pow', this.value)"></div>
+                <div><label id="lbl-s1">CON</label><input type="number" id="in-con" oninput="setBar('con', this.value); autoCalcVitals()"></div>
+                <div><label id="lbl-s2">POW</label><input type="number" id="in-pow" oninput="setBar('pow', this.value); autoCalcVitals()"></div>
                 <div><label id="lbl-s3">DEX</label><input type="number" id="in-dex" oninput="setBar('dex', this.value)"></div>
             </div>
             <div class="grid-flex">
                 <div><label id="lbl-s4">APP</label><input type="number" id="in-app" oninput="setBar('app', this.value)"></div>
-                <div><label id="lbl-s5">SIZ</label><input type="number" id="in-siz" oninput="setBar('siz', this.value)"></div>
+                <div><label id="lbl-s5">SIZ</label><input type="number" id="in-siz" oninput="setBar('siz', this.value); autoCalcVitals()"></div>
                 <div><label id="lbl-s6">INT</label><input type="number" id="in-int" oninput="setBar('int', this.value)"></div>
                 <div><label id="lbl-s7">EDU</label><input type="number" id="in-edu" oninput="setBar('edu', this.value)"></div>
             </div>
             <div class="grid-flex" style="margin-top:8px;">
                 <div id="input-sub0"><label id="lbl-sub0">SAN</label><input type="number" id="in-san" oninput="updateVal('d-san', this.value, '0')"></div>
                 <div id="input-sub1"><label id="lbl-sub1">LUK</label><input type="number" id="in-luk" oninput="updateVal('d-luk', this.value, '0')"></div>
-                <div><label>HP</label><input type="number" id="in-hp" oninput="updateVal('d-hp', this.value, '0')"></div>
-                <div><label>MP</label><input type="number" id="in-mp" oninput="updateVal('d-mp', this.value, '0')"></div>
+                <div><label>HP</label><input type="number" id="in-hp" oninput="onManualVital('hp', this.value)"></div>
+                <div><label>MP</label><input type="number" id="in-mp" oninput="onManualVital('mp', this.value)"></div>
             </div>
             <div style="margin-top:10px;">
                 <div class="grid-2">
@@ -452,7 +452,7 @@
             scenarioPrefix: (ed) => `❚ CoC ${ed}th :`,
             cmdRegex: /CCB?\(?.*?\)?<=?(\d+)\s+【(.+?)】/,
             ignoreSkills: ['知識','アイデア','母国語'],
-            subMap: { 'san':'san', 'luk':'luk', 'luck':'luk', '幸運':'luk' },
+            subMap: { 'san':'san', 'luk':'luk', 'luck':'luk', '幸運':'luk', 'hp':'hp', 'mp':'mp' },
         },
         emo: {
             statKeys:   ['str','con','pow','dex','app','siz','int','edu'],
@@ -515,6 +515,7 @@
             const inp = document.getElementById('in-' + key);
             if (inp && inp.value) setBar(key, parseFloat(inp.value));
         });
+        autoCalcVitals();
     }
 
     function syncColor(val) {
@@ -616,13 +617,40 @@ function refreshScenarioDisplay() {
         hoElem.style.setProperty('color', textColor, 'important');
     }
 
-    function updateVal(id, v, d) { document.getElementById(id).innerText = v || d; }
+    function isSecret() { const b = document.getElementById('btn-secret-on'); return !!(b && b.classList.contains('active')); }
+    function updateVal(id, v, d) { document.getElementById(id).innerText = isSecret() ? '??' : (v || d); }
+
+    // ---- HP/MP 自動算出（CoCのみ） ----
+    let vitalManual = { hp: false, mp: false };
+    function onManualVital(k, v) {
+        vitalManual[k] = v !== '';
+        updateVal('d-' + k, v, '0');
+        if (!vitalManual[k]) autoCalcVitals();
+    }
+    function autoCalcVitals(onlyEmpty) {
+        if (currentSystem !== 'coc') return;
+        const g = id => parseFloat(document.getElementById('in-' + id).value);
+        const con = g('con'), siz = g('siz'), pow = g('pow');
+        const is7 = document.getElementById('btn-7th').classList.contains('active');
+        const set = (k, val) => {
+            if (vitalManual[k] || isNaN(val)) return;
+            const inp = document.getElementById('in-' + k);
+            if (onlyEmpty && inp.value !== '') return;
+            inp.value = val;
+            updateVal('d-' + k, val, '0');
+        };
+        set('hp', is7 ? Math.floor((con + siz) / 10) : Math.ceil((con + siz) / 2));
+        set('mp', is7 ? Math.floor(pow / 5) : pow);
+    }
 
     function importData() {
         try {
             const raw = document.getElementById('json-input').value;
             if(!raw) return;
             const d = (JSON.parse(raw)).data || JSON.parse(raw);
+            vitalManual = { hp: false, mp: false };
+            document.getElementById('in-hp').value = ''; document.getElementById('in-mp').value = '';
+            updateVal('d-hp', '', '0'); updateVal('d-mp', '', '0');
             if (d.color) { root.style.setProperty('--accent-color', d.color); document.getElementById('color-picker').value = d.color; }
             setEdition(d.commands && d.commands.includes("CCB") ? 6 : 7);
             document.getElementById('in-name').value = d.name || ""; 
@@ -698,6 +726,7 @@ function refreshScenarioDisplay() {
                 });
             }
             allSkills = allSkills.filter((v, i, a) => a.findIndex(t => t.label === v.label) === i);
+            autoCalcVitals(true);
             buildSkillManager(); refreshSkills(); refreshScenarioDisplay(); refreshProfileDisplay();
         } catch (e) { console.error(e); alert("データ形式エラー"); }
     }
@@ -733,6 +762,10 @@ function refreshScenarioDisplay() {
 
     function refreshSkills() {
         const list = document.getElementById('skills-list'); list.innerHTML = "";
+        if (isSecret()) {
+            list.innerHTML = `<div style="grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; height: 100px; margin-top: 40px; color: var(--accent-color); font-size: 1.2rem; font-weight: 900; letter-spacing: 5px; opacity: 0.6;">[ RESTRICTED ]</div>`;
+            return;
+        }
         const limit = parseInt(document.getElementById('skill-limit').value) || 16;
         let data = allSkills.filter(s => s.visible);
         if (document.getElementById('skill-sort').value === "desc") data.sort((a, b) => b.value - a.value);
@@ -746,12 +779,9 @@ function refreshScenarioDisplay() {
     function setBar(id, val) {
         const max = SYSTEMS[currentSystem].statMax;
         const bar = document.getElementById('b-' + id);
-        if(bar) bar.style.width = Math.min((val / max) * 100, 100) + '%';
+        if(bar) bar.style.width = isSecret() ? '0%' : Math.min((val / max) * 100, 100) + '%';
         
-        const bOn = document.getElementById('btn-secret-on');
-        const isSecret = bOn && bOn.classList.contains('active');
-        
-        if(!isSecret) {
+        if(!isSecret()) {
             const num = document.getElementById('val-' + id); 
             if(num) num.innerText = val;
         }
@@ -823,6 +853,7 @@ function refreshScenarioDisplay() {
         document.getElementById('btn-6th').classList.toggle('active', ed === 6);
         refreshScenarioDisplay();
         ["str","con","pow","dex","app","siz","int","edu"].forEach(id => { const v = document.getElementById('in-' + id).value; if(v) setBar(id, v); });
+        autoCalcVitals();
     }
 window.setSecretMode = function(isOn) {
     const bOn = document.getElementById('btn-secret-on');
@@ -844,19 +875,7 @@ window.setSecretMode = function(isOn) {
             }
         }
     });
-    const skillsList = document.getElementById('skills-list');
-    if (skillsList) {
-        if (isOn) {
-            if (!skillsList.dataset.saved) skillsList.dataset.saved = skillsList.innerHTML;
-skillsList.innerHTML = `<div style="grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; height: 100px; margin-top: 40px; color: var(--accent-color); font-size: 1.2rem; font-weight: 900; letter-spacing: 5px; opacity: 0.6;">[ RESTRICTED ]</div>`;
-        } else {
-            if (typeof refreshSkills === 'function') {
-                refreshSkills();
-            } else if (skillsList.dataset.saved) {
-                skillsList.innerHTML = skillsList.dataset.saved;
-            }
-        }
-    }
+    refreshSkills();
 };
 
 window.addEventListener('DOMContentLoaded', () => {
