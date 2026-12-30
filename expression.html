@@ -282,6 +282,7 @@ progress{display:block;width:100%;height:6px;margin-bottom:6px;accent-color:var(
         <button class="btn" id="expandAllBtn" type="button">すべて展開</button>
         <button class="btn" id="collapseAllBtn" type="button">すべて折りたたみ</button>
       </div>
+      <div class="warnBox" id="compatWarn" hidden></div>
       <div class="warnBox" id="floatWarn" hidden></div>
       <div class="colbox" id="treeBox"><p class="hint">PSDを読み込むとレイヤーツリーが表示されます。</p></div>
     </div>
@@ -485,7 +486,7 @@ const PART_DICT = [
   ['鼻', /鼻|nose/i],
   ['口', /口|mouth/i],
   ['歯', /歯|tooth|teeth/i],
-  ['頬', /頬|ほほ|ほっぺ|blush|cheek/i],
+  ['頬', /頬|ほほ|ほっぺ|赤面|照れ|blush|cheek/i],
   ['涙', /涙|tear/i],
   ['汗', /汗|sweat/i],
   ['前髪', /前髪|bangs?/i],
@@ -501,6 +502,14 @@ function detectPartType(name){
 }
 function partOrderIndex(t){ const i = PART_ORDER.indexOf(t); return i === -1 ? PART_ORDER.indexOf('その他') : i; }
 function sortGroups(){ groups.sort((a, b) => partOrderIndex(a.partType) - partOrderIndex(b.partType)); }
+
+/* 汗・赤面は一括書き出しに含めず、普段は「なし」にする */
+const EXTRA_TYPES = ['汗', '頬'];
+function holdExtra(g){
+  if (!EXTRA_TYPES.includes(g.partType)) return;
+  g.active = false;
+  previewSel.set(g.id, g.options.find(o => /通常|ノーマル|normal|なし|無し/i.test(o.name || '')) || null);
+}
 
 /* ---- file load ---- */
 const dropzone = $('dropzone'), fileInput = $('file'), loading = $('loading'), err = $('err');
@@ -529,13 +538,15 @@ function autoDetect(){
   (function analyze(node){
     const kids = node.children;
     if (!kids) return;
-    const allLeaf = kids.length >= 2 && kids.every(c => !c.children);
+    const allLeaf = kids.length >= 2 && kids.every(c => !c.children)
+      && !(!kids[0].clipping && kids.slice(1).every(c => c.clipping)); /* 下塗り+クリッピングは1つのパーツ */
     if (allLeaf){
       const id = 'g' + (gid++);
       kids.forEach(c => c.__exclusiveOf = id);
       node.__groupId = id;
       groups.push({ id, name: node.name || '(ルート)', options: kids, active: true, partType: detectPartType(node.name), folder: node });
       previewSel.set(id, kids.find(o => !o.hidden) || kids[0]);
+      holdExtra(groups[groups.length - 1]);
     } else { kids.forEach(analyze); }
   })(psd);
 }
@@ -567,7 +578,7 @@ function saveSettings(){
       }).filter(Boolean);
       const eyes = [];
       pm.forEach((path, n) => { if (n !== psd && !n.__exclusiveOf && !!n.hidden !== !!n.__h0) eyes.push([path, !!n.hidden]); });
-      localStorage.setItem(fileKey(), JSON.stringify({ v: 1, groups: gs, rules, eyes }));
+      localStorage.setItem(fileKey(), JSON.stringify({ v: 2, groups: gs, rules, eyes }));
     }catch(e){ /* 保存できない環境では何もしない */ }
   }, 300);
 }
@@ -585,7 +596,8 @@ function restoreSettings(){
     kids.forEach(c => c.__exclusiveOf = id); folder.__groupId = id;
     groups.push({ id, name: sg.name, options: kids, active: sg.active !== false, partType: sg.partType, partManual: !!sg.partManual, folder });
     const sel = folder.children[sg.sel];
-    previewSel.set(id, sel && kids.includes(sel) ? sel : kids[0]);
+    previewSel.set(id, sel && kids.includes(sel) ? sel : (sg.sel === -1 ? null : kids[0]));
+    if (data.v < 2) holdExtra(groups[groups.length - 1]); /* 旧版で保存した設定にも適用 */
   });
   if (!groups.length){ autoDetect(); return false; }
   (data.rules || []).forEach(r => {
@@ -628,6 +640,7 @@ function makeGroup(folder){
   folder.__groupId = id;
   groups.push({ id, name: folder.name || '(ルート)', options: kids.slice(), active: true, partType: detectPartType(folder.name), folder });
   previewSel.set(id, kids.find(o => !o.hidden) || kids[0]);
+  holdExtra(groups[groups.length - 1]);
 }
 function removeOption(g, o){
   if (g.options.length <= 2){ dissolveGroup(g); showToast('候補が1つになるため「' + g.name + '」のグループを解除しました'); return; }
@@ -664,7 +677,7 @@ async function loadPsd(f){
     $('genBtn').disabled = false;
     renderTree(); renderGroupsPanel(); renderFloatWarning();
     populateExclusionSelectors(); renderExclList();
-    updatePreview(); updateCombosCount();
+    updatePreview(); updateCombosCount(); renderCompatWarning();
     if (!groups.length) err.textContent = '排他グループ(候補が複数並ぶフォルダ)が見つかりませんでした。レイヤー構成をご確認ください。';
     $('resetSavedBtn').hidden = !restored; updateSizeNote();
     if (restored) showToast('前回の設定を復元しました');
@@ -822,6 +835,20 @@ function renderFloatWarning(){
   box.innerHTML = 'どのグループにも属さず非表示のままのレイヤーが' + list.length + '件あります。書き出し漏れがないかご確認ください。<ul>' + list.map(n => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul>';
 }
 
+function renderCompatWarning(){
+  const list = [];
+  (function f(n){ (n.children || []).forEach(c => {
+    const why = [];
+    if (c.adjustment) why.push('調整レイヤー');
+    if (c.effects && !c.effects.disabled) why.push('レイヤースタイル');
+    if (why.length) list.push((c.name || '(無名)') + '(' + why.join('・') + ')');
+    f(c);
+  }); })(psd);
+  const box = $('compatWarn');
+  box.hidden = !list.length;
+  box.innerHTML = '次の加工は未対応のため反映されません。PSD側でラスタライズ・結合してから読み込んでください。<ul>' + list.map(n => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul>';
+}
+
 /* ---- groups panel ---- */
 function renderGroupsPanel(){
   const box = $('groupsBox'), st = box.scrollTop;
@@ -847,9 +874,9 @@ function renderGroupsPanel(){
     badge.onchange = () => { g.partType = badge.value; g.partManual = true; refreshAll(); };
     const cnt = document.createElement('span'); cnt.className = 'gcount'; cnt.textContent = g.options.length + '候補';
     const tag = document.createElement('span'); tag.className = 'gtag';
-    const setTag = () => { tag.textContent = g.active ? '組み合わせに使う' : '固定中(選択中の1枚)'; card.classList.toggle('off', !g.active); };
+    const setTag = () => { tag.textContent = g.active ? '組み合わせに使う' : '固定中(選択中の表示)'; card.classList.toggle('off', !g.active); };
     setTag();
-    cb.onchange = () => { g.active = cb.checked; setTag(); updateCombosCount(); populateExclusionSelectors(); };
+    cb.onchange = () => { g.active = cb.checked; if (g.active && !previewSel.get(g.id)) previewSel.set(g.id, g.options[0]); refreshAll(); };
     const del = document.createElement('button'); del.type = 'button'; del.className = 'gdel';
     del.title = 'このグループを解除し、中のレイヤーを通常レイヤー(元の表示/非表示)に戻します';
     del.textContent = '解除';
@@ -861,6 +888,13 @@ function renderGroupsPanel(){
     card.appendChild(meta);
 
     const chips = document.createElement('div'); chips.className = 'chips';
+    if (!g.active){
+      const l = document.createElement('label'); l.className = 'chip';
+      const r = document.createElement('input'); r.type = 'radio'; r.name = g.id; r.checked = !previewSel.get(g.id);
+      const s = document.createElement('span'); s.textContent = 'なし';
+      r.onchange = () => { previewSel.set(g.id, null); renderTree(); updatePreview(); updateCombosCount(); };
+      l.appendChild(r); l.appendChild(s); chips.appendChild(l);
+    }
     g.options.forEach(o => {
       const l = document.createElement('label'); l.className = 'chip';
       const r = document.createElement('input'); r.type = 'radio'; r.name = g.id; r.checked = previewSel.get(g.id) === o;
@@ -1012,18 +1046,176 @@ $('sizeMode').addEventListener('change', () => { updateSizeNote(); saveSettings(
 $('sizePx').addEventListener('input', () => { updateSizeNote(); saveSettings(); });
 
 /* ---- compositing ---- */
-const BLEND = {normal:'source-over',multiply:'multiply',screen:'screen',darken:'darken',lighten:'lighten',overlay:'overlay','color dodge':'color-dodge','color burn':'color-burn','hard light':'hard-light','soft light':'soft-light',difference:'difference',exclusion:'exclusion',hue:'hue',saturation:'saturation',color:'color',luminosity:'luminosity'};
-function drawNode(ctx, node, selMap){
-  if (node.__exclusiveOf){ if (selMap.get(node.__exclusiveOf) !== node) return; }
-  else if (node.hidden) return;
-  if (node.children){ for (let i = 0; i < node.children.length; i++) drawNode(ctx, node.children[i], selMap); /* ag-psdは下→上の順 */ }
-  else if (node.canvas){
-    ctx.save();
-    ctx.globalAlpha = node.opacity == null ? 1 : node.opacity;
-    ctx.globalCompositeOperation = BLEND[node.blendMode] || 'source-over';
-    ctx.drawImage(node.canvas, node.left || 0, node.top || 0);
-    ctx.restore();
+const BLEND = {normal:'source-over','pass through':'source-over',dissolve:'source-over',multiply:'multiply',screen:'screen',darken:'darken',lighten:'lighten',overlay:'overlay','color dodge':'color-dodge','color burn':'color-burn','hard light':'hard-light','soft light':'soft-light',difference:'difference',exclusion:'exclusion',hue:'hue',saturation:'saturation',color:'color',luminosity:'luminosity'};
+/* Canvasに無い描画モードは1画素ずつ計算する(b=下の色, s=上の色, 0〜255) */
+const clamp8 = v => v < 0 ? 0 : v > 255 ? 255 : v;
+const burn = (b, s) => b === 255 ? 255 : s <= 0 ? 0 : clamp8(255 - (255 - b) * 255 / s);
+const dodge = (b, s) => b === 0 ? 0 : s >= 255 ? 255 : clamp8(b * 255 / (255 - s));
+const vivid = (b, s) => s <= 127.5 ? burn(b, s * 2) : dodge(b, s * 2 - 255);
+const CUSTOM = {
+  'linear dodge': (b, s) => clamp8(b + s),
+  'linear burn': (b, s) => clamp8(b + s - 255),
+  'linear light': (b, s) => clamp8(b + 2 * s - 255),
+  'vivid light': vivid,
+  'pin light': (b, s) => s <= 127.5 ? Math.min(b, 2 * s) : Math.max(b, 2 * s - 255),
+  'hard mix': (b, s) => vivid(b, s) < 127.5 ? 0 : 255,
+  subtract: (b, s) => clamp8(b - s),
+  divide: (b, s) => s === 0 ? (b === 0 ? 0 : 255) : clamp8(b * 255 / s)
+};
+const WHOLE = { 'darker color': -1, 'lighter color': 1 };
+
+function newCanvas(w, h){ const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function free(...cs){ cs.forEach(c => { c.width = c.height = 0; }); }
+const alphaOf = n => (n.opacity == null ? 1 : n.opacity) * (n.fillOpacity == null ? 1 : n.fillOpacity);
+const hasMask = n => !!(n.mask && !n.mask.disabled);
+
+/* 指定範囲ぶんのレイヤーマスク(白黒)を、透明度に変換したCanvasにする */
+function maskAlpha(mask, x, y, w, h){
+  const c = newCanvas(w, h), cx = c.getContext('2d');
+  const d = mask.defaultColor || 0;
+  cx.fillStyle = 'rgb(' + d + ',' + d + ',' + d + ')';
+  cx.fillRect(0, 0, w, h);
+  if (mask.canvas && mask.canvas.width && mask.canvas.height){
+    cx.clearRect((mask.left || 0) - x, (mask.top || 0) - y, mask.canvas.width, mask.canvas.height);
+    cx.drawImage(mask.canvas, (mask.left || 0) - x, (mask.top || 0) - y);
   }
+  const img = cx.getImageData(0, 0, w, h), p = img.data;
+  for (let i = 0; i < p.length; i += 4) p[i + 3] = p[i];
+  cx.putImageData(img, 0, 0);
+  return c;
+}
+const layerCache = new WeakMap(), folderMaskCache = new WeakMap();
+/* マスク適用済みのレイヤー画像 */
+function layerImage(n){
+  if (!hasMask(n)) return n.canvas;
+  let c = layerCache.get(n);
+  if (!c){
+    c = newCanvas(n.canvas.width, n.canvas.height);
+    const cx = c.getContext('2d');
+    cx.drawImage(n.canvas, 0, 0);
+    const m = maskAlpha(n.mask, n.left || 0, n.top || 0, c.width, c.height);
+    cx.globalCompositeOperation = 'destination-in';
+    cx.drawImage(m, 0, 0);
+    free(m);
+    layerCache.set(n, c);
+  }
+  return c;
+}
+function folderMask(n){
+  let m = folderMaskCache.get(n);
+  if (!m){ m = maskAlpha(n.mask, 0, 0, psd.width, psd.height); folderMaskCache.set(n, m); }
+  return m;
+}
+
+/* src を (x,y) に、描画モードと不透明度を指定して重ねる */
+function composite(ctx, src, x, y, mode, alpha){
+  if (!src.width || !src.height) return;
+  const fn = CUSTOM[mode], whole = WHOLE[mode];
+  if (!fn && !whole){
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = BLEND[mode] || 'source-over';
+    ctx.drawImage(src, x, y);
+    ctx.restore();
+    return;
+  }
+  const x0 = Math.max(0, x), y0 = Math.max(0, y);
+  const w = Math.min(ctx.canvas.width, x + src.width) - x0, h = Math.min(ctx.canvas.height, y + src.height) - y0;
+  if (w <= 0 || h <= 0) return;
+  const t = newCanvas(w, h), tx = t.getContext('2d');
+  tx.drawImage(src, x - x0, y - y0);
+  const top = tx.getImageData(0, 0, w, h).data, out = ctx.getImageData(x0, y0, w, h), bot = out.data;
+  free(t);
+  const lum = (p, i) => 0.3 * p[i] + 0.59 * p[i + 1] + 0.11 * p[i + 2];
+  for (let i = 0; i < top.length; i += 4){
+    const as = top[i + 3] / 255 * alpha;
+    if (!as) continue;
+    const ab = bot[i + 3] / 255, ao = as + ab * (1 - as);
+    const useTop = whole ? (lum(top, i) - lum(bot, i)) * whole > 0 : false;
+    for (let k = 0; k < 3; k++){
+      const s = top[i + k], b = bot[i + k];
+      const mixed = fn ? fn(b, s) : (useTop ? s : b);
+      bot[i + k] = (as * (1 - ab) * s + as * ab * mixed + (1 - as) * ab * b) / ao;
+    }
+    bot[i + 3] = ao * 255;
+  }
+  ctx.putImageData(out, x0, y0);
+}
+
+const isVisible = (n, selMap) => n.__exclusiveOf ? selMap.get(n.__exclusiveOf) === n : !n.hidden;
+
+/* 同じ階層のレイヤーを下から順に描く。クリッピングは下の土台とひとまとめにする */
+function drawChildren(ctx, kids, selMap){
+  for (let i = 0; i < kids.length;){
+    const base = kids[i++];
+    const clips = [];
+    if (!base.clipping) while (i < kids.length && kids[i].clipping) clips.push(kids[i++]);
+    if (!isVisible(base, selMap)) continue; /* 土台が非表示なら上のクリッピングも非表示 */
+    const shown = clips.filter(c => isVisible(c, selMap));
+    if (shown.length) drawClipped(ctx, base, shown, selMap);
+    else drawNode(ctx, base, selMap);
+  }
+}
+
+/* 不透明度と描画モードを掛ける前の、レイヤー/フォルダの中身 */
+function renderContent(node, selMap, w, h){
+  const c = newCanvas(w, h), cx = c.getContext('2d');
+  if (node.children){
+    drawChildren(cx, node.children, selMap);
+    if (hasMask(node)){ cx.globalCompositeOperation = 'destination-in'; cx.drawImage(folderMask(node), 0, 0); cx.globalCompositeOperation = 'source-over'; }
+  } else if (node.canvas && node.canvas.width && node.canvas.height){
+    cx.drawImage(layerImage(node), node.left || 0, node.top || 0);
+  }
+  return c;
+}
+
+function drawClipped(ctx, base, clips, selMap){
+  const w = ctx.canvas.width, h = ctx.canvas.height;
+  const shape = renderContent(base, selMap, w, h);
+  /* 土台の色をいったん不透明にして重ね、最後に土台の形で切り抜く */
+  const work = newCanvas(w, h), wx = work.getContext('2d');
+  const img = shape.getContext('2d').getImageData(0, 0, w, h), p = img.data;
+  for (let i = 3; i < p.length; i += 4) if (p[i]) p[i] = 255;
+  wx.putImageData(img, 0, 0);
+  clips.forEach(c => drawNode(wx, c, selMap));
+  wx.globalCompositeOperation = 'destination-in';
+  wx.drawImage(shape, 0, 0);
+  composite(ctx, work, 0, 0, base.blendMode, alphaOf(base));
+  free(shape, work);
+}
+
+function drawNode(ctx, node, selMap){
+  if (!isVisible(node, selMap) && node !== psd) return;
+  if (!node.children){
+    if (node.canvas && node.canvas.width && node.canvas.height) composite(ctx, layerImage(node), node.left || 0, node.top || 0, node.blendMode, alphaOf(node));
+    return;
+  }
+  if (node === psd){ drawChildren(ctx, node.children, selMap); return; }
+  const w = ctx.canvas.width, h = ctx.canvas.height, alpha = alphaOf(node);
+  if ((node.blendMode || 'pass through') !== 'pass through'){
+    const c = renderContent(node, selMap, w, h);
+    composite(ctx, c, 0, 0, node.blendMode, alpha);
+    free(c);
+    return;
+  }
+  if (alpha === 1 && !hasMask(node)){ drawChildren(ctx, node.children, selMap); return; }
+  /* 通過フォルダ+不透明度/マスク: 描く前と描いた後を割合で混ぜる */
+  const after = newCanvas(w, h), ax = after.getContext('2d');
+  ax.drawImage(ctx.canvas, 0, 0);
+  drawChildren(ax, node.children, selMap);
+  const amount = newCanvas(w, h), mx = amount.getContext('2d');
+  mx.globalAlpha = alpha;
+  if (hasMask(node)) mx.drawImage(folderMask(node), 0, 0);
+  else mx.fillRect(0, 0, w, h);
+  ax.globalCompositeOperation = 'destination-in';
+  ax.drawImage(amount, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.drawImage(amount, 0, 0);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.drawImage(after, 0, 0);
+  ctx.restore();
+  free(after, amount);
 }
 function updatePreview(){
   if (!psd) return;
@@ -1132,8 +1324,10 @@ $('genBtn').addEventListener('click', async () => {
       const selMap = all[i];
       const cnv = document.createElement('canvas'); cnv.width = od.w; cnv.height = od.h;
       const cx = cnv.getContext('2d'); cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high';
-      cx.scale(od.w / psd.width, od.h / psd.height);
-      drawNode(cx, psd, selMap);
+      const full = newCanvas(psd.width, psd.height);
+      drawNode(full.getContext('2d'), psd, selMap);
+      cx.drawImage(full, 0, 0, od.w, od.h);
+      free(full);
       const blob = await new Promise(res => cnv.toBlob(res, 'image/webp', quality));
       cnv.width = cnv.height = 0;
       if (!blob) throw new Error('画像の生成に失敗しました');
